@@ -547,13 +547,29 @@ async function renderTurmas() {
           const COR_G3    = "FFEB9C"; // amarelo claro
           const COR_REPR  = "FFC7CE"; // vermelho claro
           const corDe = (s) => s === "Aprovado" ? COR_APROV : s === "Reprovado" ? COR_REPR : COR_G3;
+          // Somatorios: quantos alunos em cada situacao.
+          const qtdAprov = linhas.filter((l) => l.situacao === "Aprovado").length;
+          const qtdG3    = linhas.filter((l) => l.situacao === "G3").length;
+          const qtdRepr  = linhas.filter((l) => l.situacao === "Reprovado").length;
+          const qtdTotal = linhas.length;
 
           if (tipo === "xlsx") {
             const cabecalho = ["Matricula", "Nome", "G1", "G2", "Média (G1+G2)/2", "Situação"];
-            const matriz = [cabecalho, ...linhas.map((l) => [l.matricula, l.nome, l.g1, l.g2, l.media, l.situacao])];
+            // Linhas de resumo apos uma linha em branco. Ficam no fim do arquivo pra
+            // o professor ver direto quantos foram pra G3 / Aprovado / Reprovado.
+            const linhasResumo = [
+              [],
+              ["", "RESUMO", "", "", "Qtde", ""],
+              ["", "Aprovados (média ≥ 6)", "", "", qtdAprov, ""],
+              ["", "G3 (média < 6)", "", "", qtdG3, ""],
+              ["", "Reprovados (G1 < 2 e G2 < 2)", "", "", qtdRepr, ""],
+              ["", "TOTAL de alunos", "", "", qtdTotal, ""],
+            ];
+            const linhasDados = linhas.map((l) => [l.matricula, l.nome, l.g1, l.g2, l.media, l.situacao]);
+            const matriz = [cabecalho, ...linhasDados, ...linhasResumo];
             const ws = XLSX.utils.aoa_to_sheet(matriz);
             // tipos: G1/G2/Média como numero; situacao como string. Null vira vazio.
-            for (let r = 1; r < matriz.length; r++) {
+            for (let r = 1; r <= linhasDados.length; r++) {
               const l = linhas[r - 1];
               if (l.g1 == null) ws[XLSX.utils.encode_cell({ r, c: 2 })] = { t: "s", v: "" };
               else              ws[XLSX.utils.encode_cell({ r, c: 2 })] = { t: "n", v: l.g1 };
@@ -562,6 +578,13 @@ async function renderTurmas() {
               ws[XLSX.utils.encode_cell({ r, c: 4 })] = { t: "n", v: l.media };
               ws[XLSX.utils.encode_cell({ r, c: 5 })] = { t: "s", v: l.situacao };
             }
+            // Resumo (4 linhas de dados) — forca os numeros como number, nao string
+            const baseResumo = 1 + linhasDados.length + 2; // pula cabecalho, dados, linha em branco e linha "RESUMO"
+            ws[XLSX.utils.encode_cell({ r: baseResumo,     c: 4 })] = { t: "n", v: qtdAprov };
+            ws[XLSX.utils.encode_cell({ r: baseResumo + 1, c: 4 })] = { t: "n", v: qtdG3 };
+            ws[XLSX.utils.encode_cell({ r: baseResumo + 2, c: 4 })] = { t: "n", v: qtdRepr };
+            ws[XLSX.utils.encode_cell({ r: baseResumo + 3, c: 4 })] = { t: "n", v: qtdTotal };
+
             ws["!cols"] = [{ wch: 14.83 }, { wch: 32.83 }, { wch: 9 }, { wch: 9 }, { wch: 16 }, { wch: 13 }];
             ws["!rows"] = [{ hpt: 28 }];
             const bordaFina = { style: "thin", color: { rgb: "808080" } };
@@ -570,14 +593,33 @@ async function renderTurmas() {
             const estEsq = { alignment: { horizontal: "left", vertical: "center" }, font: { name: "Calibri", sz: 12 }, border: borda };
             const estCent = { alignment: { horizontal: "center", vertical: "center" }, font: { name: "Calibri", sz: 12 }, border: borda };
             const estSit = (cor) => ({ ...estCent, font: { name: "Calibri", sz: 12, bold: true }, fill: { patternType: "solid", fgColor: { rgb: cor } } });
+            const estResumoTitulo = { alignment: { horizontal: "left", vertical: "center" }, font: { name: "Calibri", sz: 12, bold: true }, border: borda };
+            const estResumoHeader = { ...estHeader, font: { name: "Calibri", sz: 12, bold: true } };
+            const estResumoNum = (cor) => ({ alignment: { horizontal: "center", vertical: "center" }, font: { name: "Calibri", sz: 13, bold: true }, border: borda, ...(cor ? { fill: { patternType: "solid", fgColor: { rgb: cor } } } : {}) });
+
+            const linhaResumoHeaderIdx = 1 + linhasDados.length + 1;  // "RESUMO" | ... | "Qtde"
+            const coresResumo = [COR_APROV, COR_G3, COR_REPR, null];
+
             for (let r = 0; r < matriz.length; r++) {
               for (let c = 0; c < cabecalho.length; c++) {
                 const ref = XLSX.utils.encode_cell({ r, c });
                 if (!ws[ref]) ws[ref] = { t: "s", v: "" };
-                if (r === 0) ws[ref].s = estHeader;
-                else if (c <= 1) ws[ref].s = estEsq;
-                else if (c === 5) ws[ref].s = estSit(corDe(linhas[r - 1].situacao));
-                else ws[ref].s = estCent;
+                if (r === 0) {
+                  ws[ref].s = estHeader;
+                } else if (r <= linhasDados.length) {
+                  // linhas de aluno
+                  if (c <= 1) ws[ref].s = estEsq;
+                  else if (c === 5) ws[ref].s = estSit(corDe(linhas[r - 1].situacao));
+                  else ws[ref].s = estCent;
+                } else if (r === linhaResumoHeaderIdx) {
+                  // linha-cabecalho do resumo
+                  if (c === 1 || c === 4) ws[ref].s = estResumoHeader;
+                } else if (r > linhaResumoHeaderIdx) {
+                  // linhas de contagem do resumo
+                  const iResumo = r - (linhaResumoHeaderIdx + 1);
+                  if (c === 1) ws[ref].s = estResumoTitulo;
+                  else if (c === 4) ws[ref].s = estResumoNum(coresResumo[iResumo] || null);
+                }
               }
             }
             ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: matriz.length - 1, c: cabecalho.length - 1 } });
@@ -609,6 +651,33 @@ async function renderTurmas() {
                   if (s === "Aprovado") data.cell.styles.fillColor = [198, 239, 206];
                   else if (s === "Reprovado") data.cell.styles.fillColor = [255, 199, 206];
                   else data.cell.styles.fillColor = [255, 235, 156];
+                }
+              },
+            });
+
+            // Tabela de RESUMO logo abaixo da tabela principal, com contagem por situacao.
+            const yResumo = doc.lastAutoTable.finalY + 16;
+            doc.autoTable({
+              startY: yResumo,
+              margin: { left: 24, right: 24 },
+              theme: "grid",
+              head: [["Resumo", "Qtde"]],
+              body: [
+                ["Aprovados (média ≥ 6)", String(qtdAprov)],
+                ["G3 (média < 6)", String(qtdG3)],
+                ["Reprovados (G1 < 2 e G2 < 2)", String(qtdRepr)],
+                ["TOTAL de alunos", String(qtdTotal)],
+              ],
+              styles: { font: "helvetica", fontSize: 10, cellPadding: 4, valign: "middle", textColor: 20, lineColor: [160, 160, 160] },
+              headStyles: { fillColor: [252, 213, 181], textColor: 20, fontStyle: "bold", halign: "center" },
+              columnStyles: { 0: { halign: "left", cellWidth: 240, fontStyle: "bold" }, 1: { halign: "center", cellWidth: 70, fontStyle: "bold" } },
+              didParseCell: (data) => {
+                if (data.section === "body" && data.column.index === 1) {
+                  const r = data.row.index;
+                  if (r === 0) data.cell.styles.fillColor = [198, 239, 206]; // aprovados = verde
+                  else if (r === 1) data.cell.styles.fillColor = [255, 235, 156]; // g3 = amarelo
+                  else if (r === 2) data.cell.styles.fillColor = [255, 199, 206]; // reprov = vermelho
+                  data.cell.styles.fontSize = 12;
                 }
               },
             });
