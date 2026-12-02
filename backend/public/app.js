@@ -424,6 +424,14 @@ async function renderTurmas() {
                     style="font-size:11px; padding:4px 10px; justify-content:center;" title="Baixar PDF somente da G2 desta turma">
               PDF G2
             </button>
+            <button class="btn subtle" data-exportar-turma="${t.id}" data-nome="${attr(t.nome)}" data-tipo="xlsx" data-grupo="MEDIA"
+                    style="font-size:11px; padding:4px 10px; justify-content:center; background:rgba(43,194,166,.12); color:var(--teal);" title="Baixar Excel com G1, G2, Média (G1+G2)/2 e situação (Aprovado / G3 / Reprovado)">
+              Excel Média
+            </button>
+            <button class="btn subtle" data-exportar-turma="${t.id}" data-nome="${attr(t.nome)}" data-tipo="pdf" data-grupo="MEDIA"
+                    style="font-size:11px; padding:4px 10px; justify-content:center; background:rgba(43,194,166,.12); color:var(--teal);" title="Baixar PDF com G1, G2, Média (G1+G2)/2 e situação (Aprovado / G3 / Reprovado)">
+              PDF Média
+            </button>
           </div>
         </div>
       `).join("")}
@@ -489,8 +497,126 @@ async function renderTurmas() {
 
         // Lista de arquivos a gerar. O botao agora manda qual grupo quer (data-grupo):
         //   "G1" → so G1; "G2" → so G2; "SG"/"outros" → so os sem grupo;
+        //   "MEDIA" → tratamento especial logo abaixo (NAO cai no loop normal);
         //   nao definido (compat) → cada grupo presente, um arquivo cada.
         const filtroGrupo = btn.dataset.grupo || "";
+
+        // ================= EXPORT "MÉDIA" (G1+G2)/2 + situação =================
+        // Tabela enxuta: Matricula | Nome | G1 | G2 | Média | Situação
+        // Regras:
+        //   G1 < 2 E G2 < 2  → "Reprovado" (independe da média)
+        //   Media >= 6       → "Aprovado"
+        //   Media < 6        → "G3"
+        // G1 e G2 vem do mesmo calculo das outras exportacoes (ROUNDUP com 1 casa)
+        // depois de limpar o lixo de ponto flutuante.
+        if (filtroGrupo === "MEDIA") {
+          if (!idxG1Full.length && !idxG2Full.length) throw new Error("A turma precisa ter TDEs em G1 e/ou G2 pra calcular a média.");
+          const ceilG = (v) => { const vc = Math.round(v * 10000) / 10000; return Math.ceil(vc * 10) / 10; };
+          const g1De = (a) => {
+            if (!idxG1Full.length) return null;
+            const totalTdes = idxG1Full.reduce((s, i) => s + (a.notas[i] == null ? 0 : Number(a.notas[i])), 0);
+            const pontosAV = Math.max(0, 10 - idxG1Full.reduce((acc, i) => acc + Number(dados.tdes[i].valor || 0), 0));
+            const av = a.faltouAV1 ? 0
+                      : a.notaAV1Manual != null ? Number(a.notaAV1Manual)
+                      : a.acertosAV1 != null ? Math.round(Number(a.acertosAV1) * pontosAV / 10 * 100) / 100
+                      : 0;
+            return ceilG(totalTdes + av);
+          };
+          const g2De = (a) => {
+            if (!idxG2Full.length) return null;
+            const totalTdes = idxG2Full.reduce((s, i) => s + (a.notas[i] == null ? 0 : Number(a.notas[i])), 0);
+            const av = a.faltouAV2 ? 0 : (a.notaAV2 != null ? Number(a.notaAV2) : 0);
+            return ceilG(totalTdes + av);
+          };
+          const linhas = dados.alunos.map((a) => {
+            const g1 = g1De(a);
+            const g2 = g2De(a);
+            // se um dos grupos nao existir na turma, trata como 0 pra calculo da média
+            const g1v = g1 == null ? 0 : g1;
+            const g2v = g2 == null ? 0 : g2;
+            const media = Math.round(((g1v + g2v) / 2) * 10) / 10;
+            let situacao;
+            if (g1v < 2 && g2v < 2) situacao = "Reprovado";
+            else if (media >= 6)    situacao = "Aprovado";
+            else                     situacao = "G3";
+            return { matricula: a.matricula, nome: a.nome, g1, g2, media, situacao };
+          });
+
+          const nomeBase = `Resultados - ${nomeTurma} - Media`.replace(/[\\/:*?"<>|]/g, "").trim();
+          const COR_APROV = "C6EFCE"; // verde claro
+          const COR_G3    = "FFEB9C"; // amarelo claro
+          const COR_REPR  = "FFC7CE"; // vermelho claro
+          const corDe = (s) => s === "Aprovado" ? COR_APROV : s === "Reprovado" ? COR_REPR : COR_G3;
+
+          if (tipo === "xlsx") {
+            const cabecalho = ["Matricula", "Nome", "G1", "G2", "Média (G1+G2)/2", "Situação"];
+            const matriz = [cabecalho, ...linhas.map((l) => [l.matricula, l.nome, l.g1, l.g2, l.media, l.situacao])];
+            const ws = XLSX.utils.aoa_to_sheet(matriz);
+            // tipos: G1/G2/Média como numero; situacao como string. Null vira vazio.
+            for (let r = 1; r < matriz.length; r++) {
+              const l = linhas[r - 1];
+              if (l.g1 == null) ws[XLSX.utils.encode_cell({ r, c: 2 })] = { t: "s", v: "" };
+              else              ws[XLSX.utils.encode_cell({ r, c: 2 })] = { t: "n", v: l.g1 };
+              if (l.g2 == null) ws[XLSX.utils.encode_cell({ r, c: 3 })] = { t: "s", v: "" };
+              else              ws[XLSX.utils.encode_cell({ r, c: 3 })] = { t: "n", v: l.g2 };
+              ws[XLSX.utils.encode_cell({ r, c: 4 })] = { t: "n", v: l.media };
+              ws[XLSX.utils.encode_cell({ r, c: 5 })] = { t: "s", v: l.situacao };
+            }
+            ws["!cols"] = [{ wch: 14.83 }, { wch: 32.83 }, { wch: 9 }, { wch: 9 }, { wch: 16 }, { wch: 13 }];
+            ws["!rows"] = [{ hpt: 28 }];
+            const bordaFina = { style: "thin", color: { rgb: "808080" } };
+            const borda = { top: bordaFina, bottom: bordaFina, left: bordaFina, right: bordaFina };
+            const estHeader = { fill: { patternType: "solid", fgColor: { rgb: "FCD5B5" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, font: { name: "Calibri", sz: 12, bold: true }, border: borda };
+            const estEsq = { alignment: { horizontal: "left", vertical: "center" }, font: { name: "Calibri", sz: 12 }, border: borda };
+            const estCent = { alignment: { horizontal: "center", vertical: "center" }, font: { name: "Calibri", sz: 12 }, border: borda };
+            const estSit = (cor) => ({ ...estCent, font: { name: "Calibri", sz: 12, bold: true }, fill: { patternType: "solid", fgColor: { rgb: cor } } });
+            for (let r = 0; r < matriz.length; r++) {
+              for (let c = 0; c < cabecalho.length; c++) {
+                const ref = XLSX.utils.encode_cell({ r, c });
+                if (!ws[ref]) ws[ref] = { t: "s", v: "" };
+                if (r === 0) ws[ref].s = estHeader;
+                else if (c <= 1) ws[ref].s = estEsq;
+                else if (c === 5) ws[ref].s = estSit(corDe(linhas[r - 1].situacao));
+                else ws[ref].s = estCent;
+              }
+            }
+            ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: matriz.length - 1, c: cabecalho.length - 1 } });
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Média");
+            XLSX.writeFile(wb, nomeBase + ".xlsx");
+          } else {
+            // PDF
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+            doc.setFontSize(13); doc.text(`${nomeTurma} — Média (G1+G2)/2`, 24, 28);
+            doc.setFontSize(9); doc.setTextColor(110);
+            doc.text(`Resultados — gerado em ${new Date().toLocaleString("pt-BR")}`, 24, 44);
+            doc.text(`Regras: Média ≥ 6 → Aprovado;  Média < 6 → G3;  G1 < 2 e G2 < 2 → Reprovado.`, 24, 58);
+            doc.setTextColor(0);
+            const cabecalho = ["Matrícula", "Nome", "G1", "G2", "Média", "Situação"];
+            const fmtBR = (v) => v == null ? "" : String(+Number(v).toFixed(2)).replace(".", ",");
+            const corpo = linhas.map((l) => [l.matricula, l.nome, fmtBR(l.g1), fmtBR(l.g2), fmtBR(l.media), l.situacao]);
+            doc.autoTable({
+              head: [cabecalho], body: corpo, startY: 72,
+              margin: { left: 24, right: 24 }, theme: "grid",
+              styles: { font: "helvetica", fontSize: 9, cellPadding: 3, overflow: "linebreak", valign: "middle", textColor: 20, lineColor: [160, 160, 160] },
+              headStyles: { fillColor: [252, 213, 181], textColor: 20, fontStyle: "bold", halign: "center" },
+              columnStyles: { 0: { halign: "left", cellWidth: 60 }, 1: { halign: "left", cellWidth: 220 }, 2: { halign: "center", cellWidth: 40 }, 3: { halign: "center", cellWidth: 40 }, 4: { halign: "center", cellWidth: 50 }, 5: { halign: "center", cellWidth: 80 } },
+              didParseCell: (data) => {
+                if (data.section === "body" && data.column.index === 5) {
+                  const s = linhas[data.row.index].situacao;
+                  data.cell.styles.fontStyle = "bold";
+                  if (s === "Aprovado") data.cell.styles.fillColor = [198, 239, 206];
+                  else if (s === "Reprovado") data.cell.styles.fillColor = [255, 199, 206];
+                  else data.cell.styles.fillColor = [255, 235, 156];
+                }
+              },
+            });
+            doc.save(nomeBase + ".pdf");
+          }
+          return; // pula o loop normal de grupos
+        }
+
         const grupos = [];
         if ((filtroGrupo === "" || filtroGrupo === "G1") && idxG1Full.length) grupos.push({ chave: "G1", sufixo: " - G1" });
         if ((filtroGrupo === "" || filtroGrupo === "G2") && idxG2Full.length) grupos.push({ chave: "G2", sufixo: " - G2" });
